@@ -6,10 +6,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -21,6 +24,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -38,15 +44,19 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var homeContainer: LinearLayout
+    private lateinit var widgetRow: LinearLayout
     private lateinit var clockText: TextView
     private lateinit var dateText: TextView
     private lateinit var batteryPercentText: TextView
     private lateinit var batteryStatusText: TextView
 
     private lateinit var homeGrid: GridLayout
+    private lateinit var drawerHandle: TextView
     private lateinit var dockLayout: LinearLayout
 
     private lateinit var drawerOverlay: LinearLayout
+    private lateinit var drawerHeader: LinearLayout
     private lateinit var drawerGrid: GridLayout
     private lateinit var searchBox: EditText
 
@@ -56,6 +66,12 @@ class MainActivity : AppCompatActivity() {
 
     private val PREFS_NAME = "origin_launcher_prefs"
     private val KEY_PINNED = "pinned_apps_csv"
+
+    // Ultra-Smooth OriginOS-style Physics Interpolators
+    private val springOvershoot = OvershootInterpolator(1.45f)
+    private val gentleSpring = OvershootInterpolator(1.1f)
+    private val silkyOut = DecelerateInterpolator(2.6f)
+    private val silkyIn = AccelerateInterpolator(1.8f)
 
     data class AppItem(
         val label: String,
@@ -100,8 +116,8 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
 
-        // Swipe up gesture detector for Home Screen
-        val swipeDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+        // Swipe up gesture on Home Screen to open Drawer
+        val swipeUpDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(
                 e1: MotionEvent?,
                 e2: MotionEvent,
@@ -110,7 +126,7 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 if (e1 != null && !isDrawerOpen) {
                     val diffY = e2.y - e1.y
-                    if (diffY < -120 && kotlin.math.abs(velocityY) > 200) {
+                    if (diffY < -90 && kotlin.math.abs(velocityY) > 120) {
                         openDrawer()
                         return true
                     }
@@ -119,20 +135,38 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Root FrameLayout holds Home Screen + sliding App Drawer overlay
+        // Swipe down gesture on Drawer header to close Drawer
+        val swipeDownDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 != null && isDrawerOpen) {
+                    val diffY = e2.y - e1.y
+                    if (diffY > 80 && kotlin.math.abs(velocityY) > 120) {
+                        closeDrawer()
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+
         val rootFrame = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setOnTouchListener { _, event ->
-                swipeDetector.onTouchEvent(event)
+                swipeUpDetector.onTouchEvent(event)
                 false
             }
         }
 
         // ==================== HOME SCREEN ====================
-        val homeContainer = LinearLayout(this).apply {
+        homeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#330B0D12"))
             setPadding(dp(16), dp(46), dp(16), dp(18))
@@ -141,13 +175,13 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setOnTouchListener { _, event ->
-                swipeDetector.onTouchEvent(event)
+                swipeUpDetector.onTouchEvent(event)
                 false
             }
         }
 
         // 1. OriginOS Nano Widget Row
-        val widgetRow = LinearLayout(this).apply {
+        widgetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -162,6 +196,8 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f).apply {
                 marginEnd = dp(10)
             }
+            attachPressSquish(this)
+            setOnClickListener { view -> bounceView(view) }
         }
         clockText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -183,10 +219,13 @@ class MainActivity : AppCompatActivity() {
             background = createGlassCard("#B31E2430", 26f, "#33FFFFFF")
             setPadding(dp(14), dp(16), dp(14), dp(16))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            setOnClickListener {
-                try {
-                    startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
-                } catch (_: Exception) {}
+            attachPressSquish(this)
+            setOnClickListener { view ->
+                bounceView(view) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+                    } catch (_: Exception) {}
+                }
             }
         }
         batteryPercentText = TextView(this).apply {
@@ -207,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         widgetRow.addView(batteryCard)
         homeContainer.addView(widgetRow)
 
-        // 2. Pinned Apps Grid (Clean Home Screen area)
+        // 2. Pinned Apps Grid (Clean Home Screen)
         homeGrid = GridLayout(this).apply {
             columnCount = 4
             layoutParams = LinearLayout.LayoutParams(
@@ -216,16 +255,16 @@ class MainActivity : AppCompatActivity() {
                 1f
             )
             setOnTouchListener { _, event ->
-                swipeDetector.onTouchEvent(event)
+                swipeUpDetector.onTouchEvent(event)
                 false
             }
         }
         homeContainer.addView(homeGrid)
 
         // 3. Swipe-up Drawer Hint Pill
-        val drawerHandle = TextView(this).apply {
+        drawerHandle = TextView(this).apply {
             text = "▲  Swipe up for All Apps"
-            setTextColor(Color.parseColor("#CCFFFFFF"))
+            setTextColor(Color.parseColor("#DDFFFFFF"))
             textSize = 12f
             gravity = Gravity.CENTER
             background = createGlassCard("#66151820", 50f, "#26FFFFFF")
@@ -237,7 +276,10 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = dp(10)
             }
-            setOnClickListener { openDrawer() }
+            attachPressSquish(this)
+            setOnClickListener { view ->
+                bounceView(view) { openDrawer() }
+            }
         }
         homeContainer.addView(drawerHandle)
 
@@ -257,7 +299,7 @@ class MainActivity : AppCompatActivity() {
         // ==================== APP DRAWER OVERLAY ====================
         drawerOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#EB0E1117"))
+            setBackgroundColor(Color.parseColor("#E60D1016"))
             setPadding(dp(16), dp(46), dp(16), dp(18))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -267,19 +309,22 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
         }
 
-        // Top Bar inside Drawer (Close Button + Title)
-        val drawerHeader = LinearLayout(this).apply {
+        drawerHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
+            setOnTouchListener { _, event ->
+                swipeDownDetector.onTouchEvent(event)
+                false
+            }
         }
         val drawerTitle = TextView(this).apply {
             text = "All Apps"
             setTextColor(Color.WHITE)
-            textSize = 20f
+            textSize = 21f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -289,13 +334,15 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             background = createGlassCard("#991E2430", 50f, "#33FFFFFF")
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            setOnClickListener { closeDrawer() }
+            attachPressSquish(this)
+            setOnClickListener { view ->
+                bounceView(view) { closeDrawer() }
+            }
         }
         drawerHeader.addView(drawerTitle)
         drawerHeader.addView(closeBtn)
         drawerOverlay.addView(drawerHeader)
 
-        // Search Box inside Drawer
         searchBox = EditText(this).apply {
             hint = "Search apps..."
             setHintTextColor(Color.parseColor("#8E97AA"))
@@ -318,7 +365,6 @@ class MainActivity : AppCompatActivity() {
         })
         drawerOverlay.addView(searchBox)
 
-        // Scrollable All Apps Grid
         val drawerScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -347,19 +393,95 @@ class MainActivity : AppCompatActivity() {
         renderDock()
         renderHomeApps()
         renderDrawerApps("")
+        playEntranceAnimation()
+    }
+
+    private fun playEntranceAnimation() {
+        widgetRow.alpha = 0f
+        widgetRow.translationY = -48f
+        widgetRow.scaleX = 0.94f
+        widgetRow.scaleY = 0.94f
+        widgetRow.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(460)
+            .setInterpolator(springOvershoot)
+            .withLayer()
+            .start()
+
+        drawerHandle.alpha = 0f
+        drawerHandle.translationY = 30f
+        drawerHandle.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(380)
+            .setStartDelay(90)
+            .setInterpolator(gentleSpring)
+            .withLayer()
+            .start()
+
+        dockLayout.alpha = 0f
+        dockLayout.translationY = 70f
+        dockLayout.scaleX = 0.92f
+        dockLayout.scaleY = 0.92f
+        dockLayout.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(480)
+            .setStartDelay(120)
+            .setInterpolator(springOvershoot)
+            .withLayer()
+            .start()
     }
 
     private fun openDrawer() {
         if (isDrawerOpen) return
         isDrawerOpen = true
+
+        // Real background blur on Android 12+ (API 31+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            homeContainer.setRenderEffect(
+                RenderEffect.createBlurEffect(22f, 22f, Shader.TileMode.CLAMP)
+            )
+        }
+
+        // Smooth scale-down depth effect on Home Screen
+        homeContainer.animate()
+            .scaleX(0.88f)
+            .scaleY(0.88f)
+            .alpha(0.32f)
+            .setDuration(300)
+            .setInterpolator(silkyOut)
+            .withLayer()
+            .start()
+
+        // Spring slide-up on App Drawer
         drawerOverlay.visibility = View.VISIBLE
-        drawerOverlay.translationY = 400f
+        drawerOverlay.translationY = 460f
         drawerOverlay.alpha = 0f
         drawerOverlay.animate()
             .translationY(0f)
             .alpha(1f)
-            .setDuration(220)
+            .setDuration(380)
+            .setInterpolator(gentleSpring)
+            .withLayer()
             .start()
+
+        drawerHeader.translationY = -20f
+        drawerHeader.alpha = 0f
+        drawerHeader.animate()
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(300)
+            .setStartDelay(60)
+            .setInterpolator(silkyOut)
+            .start()
+
+        animateGridChildren(drawerGrid, maxAnimated = 28, stepDelay = 14L)
     }
 
     private fun closeDrawer() {
@@ -368,14 +490,75 @@ class MainActivity : AppCompatActivity() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(searchBox.windowToken, 0)
         searchBox.setText("")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            homeContainer.setRenderEffect(null)
+        }
+
+        homeContainer.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(320)
+            .setInterpolator(gentleSpring)
+            .withLayer()
+            .start()
+
         drawerOverlay.animate()
-            .translationY(400f)
+            .translationY(500f)
             .alpha(0f)
-            .setDuration(180)
+            .setDuration(240)
+            .setInterpolator(silkyIn)
+            .withLayer()
             .withEndAction {
                 drawerOverlay.visibility = View.GONE
             }
             .start()
+    }
+
+    private fun animateGridChildren(grid: GridLayout, maxAnimated: Int = 20, stepDelay: Long = 22L) {
+        val count = grid.childCount.coerceAtMost(maxAnimated)
+        for (i in 0 until count) {
+            val child = grid.getChildAt(i)
+            child.alpha = 0f
+            child.scaleX = 0.80f
+            child.scaleY = 0.80f
+            child.translationY = 34f
+            child.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(340)
+                .setStartDelay(i * stepDelay)
+                .setInterpolator(springOvershoot)
+                .withLayer()
+                .start()
+        }
+    }
+
+    private fun attachPressSquish(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate()
+                        .scaleX(0.90f)
+                        .scaleY(0.90f)
+                        .setDuration(80)
+                        .setInterpolator(silkyOut)
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(220)
+                        .setInterpolator(springOvershoot)
+                        .start()
+                        }
+            }
+            false
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -383,7 +566,6 @@ class MainActivity : AppCompatActivity() {
         if (isDrawerOpen) {
             closeDrawer()
         }
-        // Launcher stays on Home Screen on back press
     }
 
     private fun loadInstalledApps() {
@@ -408,7 +590,6 @@ class MainActivity : AppCompatActivity() {
         pinnedPackages.clear()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.contains(KEY_PINNED)) {
-            // Default: pin first 4 apps so Home Screen starts clean & ready
             allApps.take(4).forEach { pinnedPackages.add(it.packageName) }
             savePinnedApps()
         } else {
@@ -437,6 +618,7 @@ class MainActivity : AppCompatActivity() {
         for (app in homeApps) {
             homeGrid.addView(createAppIconView(app, isOnHome = true))
         }
+        animateGridChildren(homeGrid, maxAnimated = 16, stepDelay = 30L)
     }
 
     private fun renderDrawerApps(query: String) {
@@ -461,6 +643,7 @@ class MainActivity : AppCompatActivity() {
                 width = 0
                 columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
             }
+            attachPressSquish(this)
             setOnClickListener { view ->
                 animateAndLaunch(view, app.packageName)
             }
@@ -537,17 +720,64 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderDock() {
-            private fun bounceView(view: View, onEnd: (() -> Unit)? = null) {
+        dockLayout.removeAllViews()
+        val keywords = listOf("phone", "dial", "message", "sms", "chrome", "browser", "camera")
+        val dockApps = mutableListOf<AppItem>()
+
+        for (kw in keywords) {
+            val match = allApps.firstOrNull {
+                !dockApps.contains(it) &&
+                        (it.label.lowercase().contains(kw) || it.packageName.lowercase().contains(kw))
+            }
+            if (match != null) dockApps.add(match)
+            if (dockApps.size == 4) break
+        }
+        if (dockApps.size < 4) {
+            for (app in allApps) {
+                if (!dockApps.contains(app)) dockApps.add(app)
+                if (dockApps.size == 4) break
+            }
+        }
+
+        for (app in dockApps) {
+            val iconFrame = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                background = createGlassCard("#80222733", 18f, "#26FFFFFF")
+                layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(6)
+                }
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                attachPressSquish(this)
+                setOnClickListener { view -> animateAndLaunch(view, app.packageName) }
+                setOnLongClickListener {
+                    openAppInfo(app.packageName)
+                    true
+                }
+            }
+            val iconView = ImageView(this).apply {
+                setImageDrawable(app.icon)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            iconFrame.addView(iconView)
+            dockLayout.addView(iconFrame)
+        }
+    }
+
+    private fun bounceView(view: View, onEnd: (() -> Unit)? = null) {
         view.animate()
-            .scaleX(0.92f)
-            .scaleY(0.92f)
-            .setDuration(80)
+            .scaleX(0.90f)
+            .scaleY(0.90f)
+            .setDuration(70)
             .withEndAction {
                 view.animate()
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(180)
-                    .setInterpolator(springInterpolator)
+                    .setDuration(220)
+                    .setInterpolator(springOvershoot)
                     .withEndAction { onEnd?.invoke() }
                     .start()
             }
@@ -556,15 +786,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun animateAndLaunch(view: View, pkgName: String) {
         view.animate()
-            .scaleX(0.84f)
-            .scaleY(0.84f)
-            .setDuration(75)
+            .scaleX(0.82f)
+            .scaleY(0.82f)
+            .setDuration(70)
             .withEndAction {
                 view.animate()
-                    .scaleX(1.04f)
-                    .scaleY(1.04f)
-                    .setDuration(120)
-                    .setInterpolator(springInterpolator)
+                    .scaleX(1.06f)
+                    .scaleY(1.06f)
+                    .setDuration(130)
+                    .setInterpolator(springOvershoot)
                     .withEndAction {
                         view.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
                         packageManager.getLaunchIntentForPackage(pkgName)?.let { startActivity(it) }
@@ -615,4 +845,3 @@ class MainActivity : AppCompatActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 }
-
