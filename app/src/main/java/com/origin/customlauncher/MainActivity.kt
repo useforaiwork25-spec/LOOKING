@@ -537,4 +537,82 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderDock() {
-        dockLayout.re
+            private fun bounceView(view: View, onEnd: (() -> Unit)? = null) {
+        view.animate()
+            .scaleX(0.92f)
+            .scaleY(0.92f)
+            .setDuration(80)
+            .withEndAction {
+                view.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(180)
+                    .setInterpolator(springInterpolator)
+                    .withEndAction { onEnd?.invoke() }
+                    .start()
+            }
+            .start()
+    }
+
+    private fun animateAndLaunch(view: View, pkgName: String) {
+        view.animate()
+            .scaleX(0.84f)
+            .scaleY(0.84f)
+            .setDuration(75)
+            .withEndAction {
+                view.animate()
+                    .scaleX(1.04f)
+                    .scaleY(1.04f)
+                    .setDuration(120)
+                    .setInterpolator(springInterpolator)
+                    .withEndAction {
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
+                        packageManager.getLaunchIntentForPackage(pkgName)?.let { startActivity(it) }
+                    }
+                    .start()
+            }
+            .start()
+    }
+
+    private fun openAppInfo(pkgName: String) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", pkgName, null)
+        }
+        startActivity(intent)
+    }
+
+    private fun updateClock() {
+        val now = Date()
+        clockText.text = SimpleDateFormat("hh:mm", Locale.getDefault()).format(now)
+        dateText.text = SimpleDateFormat("EEEE, dd MMM", Locale.getDefault()).format(now)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateClock()
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK))
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try {
+            unregisterReceiver(batteryReceiver)
+            unregisterReceiver(timeReceiver)
+        } catch (_: Exception) {}
+    }
+
+    private fun createGlassCard(bgHex: String, radiusDp: Float, strokeHex: String): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.parseColor(bgHex))
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+            setStroke(dp(1), Color.parseColor(strokeHex))
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+}
+
