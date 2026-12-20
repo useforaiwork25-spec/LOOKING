@@ -30,6 +30,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -45,6 +46,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
@@ -80,7 +82,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var calcResultCard: TextView
     private lateinit var popupOverlay: FrameLayout
 
-    // Edge Panel
     private lateinit var edgeHandle: View
     private lateinit var edgePanelOverlay: FrameLayout
     private lateinit var edgePanelCard: LinearLayout
@@ -102,6 +103,7 @@ class MainActivity : AppCompatActivity() {
     private var lastBatteryPct = -1
     private var lastIsCharging = false
 
+    // Preferences Keys
     private val PREFS_NAME = "origin_launcher_prefs"
     private val KEY_PINNED = "pinned_apps_csv"
     private val KEY_HIDDEN = "hidden_apps_csv"
@@ -114,6 +116,7 @@ class MainActivity : AppCompatActivity() {
     private val KEY_SHOW_LABELS = "show_labels"
     private val KEY_ANIM_MODE = "anim_mode"
     private val KEY_GLASS_THEME = "glass_theme"
+    private val KEY_FOCUS_MODE = "focus_mode"
     private val KEY_SHOW_SEARCH = "show_search_bar"
     private val KEY_SEARCH_POS = "search_bar_pos"
     private val KEY_DRAWER_STYLE = "drawer_style"
@@ -122,25 +125,28 @@ class MainActivity : AppCompatActivity() {
     private val KEY_DOCK_COUNT = "dock_count"
     private val KEY_DOCK_STYLE = "dock_style"
 
-    private var iconShape = "squircle"   // squircle, circle, square, teardrop
-    private var iconTheme = "liquid"     // liquid, dark, light, tinted
+    private var iconShape = "squircle"
+    private var iconTheme = "liquid"
     private var iconSizeDp = 56
     private var labelSizeSp = 11f
-    private var gridColumns = 4          // 3, 4, 5
+    private var gridColumns = 4
     private var showLabels = true
     private var animMode = "bouncy"
     private var glassTheme = "obsidian"
+    private var focusMode = false
     private var showSearchBar = true
     private var searchBarPosition = "bottom"
-    private var drawerStyle = "cards"    // cards, grid, list
-    private var folderStyle = "grid"     // grid, stack, fan
-    private var drawerBgMode = "dark"    // dark, translucent, oled
+    private var drawerStyle = "cards"
+    private var folderStyle = "grid"
+    private var drawerBgMode = "dark"
     private var dockIconCount = 4
-    private var dockStyle = "glass"      // glass, light, clear
+    private var dockStyle = "glass"
 
     private val fluidOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val fluidIn = PathInterpolator(0.4f, 0f, 0.9f, 0.3f)
     private val springSettle = PathInterpolator(0.18f, 0.9f, 0.25f, 1.06f)
+
+    private lateinit var backCallback: OnBackPressedCallback
 
     data class AppItem(
         val label: String,
@@ -163,7 +169,7 @@ class MainActivity : AppCompatActivity() {
                     lastBatteryPct <= 20 -> Color.parseColor("#FF6B6B")
                     else -> Color.WHITE
                 })
-                batteryStatusText.text = if (lastIsCharging) "Charging" else "Battery"
+                batteryStatusText.text = if (lastIsCharging) "CHARGING" else "BATTERY"
                 updateOriginIsland()
             }
         }
@@ -178,11 +184,22 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadSettings()
+
         window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
 
-        // Swipe up = App Library | Swipe left from right = App Library / Edge | Swipe down = Notifications
+        backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                when {
+                    popupOverlay.visibility == View.VISIBLE -> hideQuickPopup()
+                    isEdgePanelOpen -> closeEdgePanel()
+                    isDrawerOpen -> closeDrawer()
+                }
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
         val homeGestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                 if (e1 != null && !isDrawerOpen && !isEdgePanelOpen) {
@@ -203,27 +220,32 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, event -> homeGestureDetector.onTouchEvent(event); false }
         }
 
-        // ==================== HOME SCREEN ====================
         homeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getScrimColor())
-            setPadding(dp(14), dp(40), dp(14), dp(16))
+            setPadding(dp(14), dp(42), dp(14), dp(16))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setOnTouchListener { _, event -> homeGestureDetector.onTouchEvent(event); false }
-            setOnLongClickListener { showLauncherSettings(); true }
+            setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showLauncherSettings(); true
+            }
         }
 
         originIsland = TextView(this).apply {
             text = "●  Origin Launcher"
             setTextColor(Color.WHITE); textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); gravity = Gravity.CENTER
-            background = createShapeBg("#D90E1117", 50f, "#33FFFFFF", false)
+            background = createShapeBg("#D90E1117", 50f, "#38FFFFFF", false)
             setPadding(dp(18), dp(7), dp(18), dp(7))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10)
+                gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12)
             }
             attachPressSquish(this)
-            setOnClickListener { v -> isIslandExpanded = !isIslandExpanded; animateIslandChange(v) }
+            setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                isIslandExpanded = !isIslandExpanded; animateIslandChange(v)
+            }
         }
         homeContainer.addView(originIsland)
 
@@ -239,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             attachPressSquish(this); setOnClickListener { flipStackedWidget() }; setOnLongClickListener { showLauncherSettings(); true }
         }
         clockTitleText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 36f; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); includeFontPadding = false }
-        clockSubText = TextView(this).apply { setTextColor(Color.parseColor("#B0B8C9")); textSize = 12f; setPadding(0, dp(4), 0, 0) }
+        clockSubText = TextView(this).apply { setTextColor(Color.parseColor("#B0B8C9")); textSize = 11f; letterSpacing = 0.04f; setPadding(0, dp(4), 0, 0) }
         clockCard.addView(clockTitleText); clockCard.addView(clockSubText)
 
         batteryCard = LinearLayout(this).apply {
@@ -251,11 +273,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { v -> bounceView(v) { try { startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) } catch (_: Exception) {} } }
         }
         batteryPercentText = TextView(this).apply { text = "--%"; setTextColor(Color.WHITE); textSize = 24f; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) }
-        batteryStatusText = TextView(this).apply { text = "Battery"; setTextColor(Color.parseColor("#9AA3B5")); textSize = 12f }
+        batteryStatusText = TextView(this).apply { text = "BATTERY"; setTextColor(Color.parseColor("#9AA3B5")); textSize = 10f; letterSpacing = 0.08f }
         batteryCard.addView(batteryPercentText); batteryCard.addView(batteryStatusText)
         widgetRow.addView(clockCard); widgetRow.addView(batteryCard)
         homeContainer.addView(widgetRow)
-
         quickToggleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
@@ -267,7 +288,7 @@ class MainActivity : AppCompatActivity() {
         homeContainer.addView(quickToggleRow)
 
         homeGrid = GridLayout(this).apply {
-            columnCount = gridColumns
+            columnCount = if (focusMode) 1 else gridColumns
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             setOnTouchListener { _, event -> homeGestureDetector.onTouchEvent(event); false }
         }
@@ -285,7 +306,6 @@ class MainActivity : AppCompatActivity() {
         }
         homeContainer.addView(drawerHandle)
 
-        // Glassmorphism Dock
         dockScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -298,48 +318,32 @@ class MainActivity : AppCompatActivity() {
         dockScroll.addView(dockLayout)
         homeContainer.addView(dockScroll)
 
-        // ==================== EDGE PANEL HANDLE & OVERLAY ====================
         edgeHandle = View(this).apply {
             background = createShapeBg("#99FFFFFF", 50f, "#00000000", false)
-            layoutParams = FrameLayout.LayoutParams(dp(5), dp(68), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                marginEnd = dp(3)
-            }
+            layoutParams = FrameLayout.LayoutParams(dp(5), dp(68), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(3) }
             setOnClickListener { openEdgePanel() }
         }
-
         edgePanelOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#80000000"))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            visibility = View.GONE; isClickable = true
-            setOnClickListener { closeEdgePanel() }
+            visibility = View.GONE; isClickable = true; setOnClickListener { closeEdgePanel() }
         }
         edgePanelCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = createShapeBg("#E6161922", 26f, "#33FFFFFF", false)
+            orientation = LinearLayout.VERTICAL; background = createShapeBg("#E6161922", 26f, "#33FFFFFF", false)
             setPadding(dp(12), dp(16), dp(12), dp(16))
-            layoutParams = FrameLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                marginEnd = dp(10)
-            }
+            layoutParams = FrameLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(10) }
             isClickable = true
         }
         edgePanelOverlay.addView(edgePanelCard)
 
-        // ==================== APP LIBRARY / DRAWER ====================
         drawerOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getDrawerBgColor())
-            setPadding(dp(12), dp(40), dp(12), dp(14))
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(getDrawerBgColor())
+            setPadding(dp(12), dp(42), dp(12), dp(14))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             visibility = View.GONE; isClickable = true
         }
-        drawerScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            isVerticalScrollBarEnabled = false
-        }
-        drawerContentContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
+        drawerScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f); isVerticalScrollBarEnabled = false }
+        drawerContentContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
         drawerScroll.addView(drawerContentContainer)
 
         calcResultCard = TextView(this).apply {
@@ -349,7 +353,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(10), dp(18), dp(10))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8); topMargin = dp(6) }
         }
-
         searchBarContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = createShapeBg("#E61C1E24", 50f, "#26FFFFFF", false)
@@ -357,39 +360,30 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(6); bottomMargin = dp(8) }
         }
         searchBox = EditText(this).apply {
-            hint = "Search App Library"
-            setHintTextColor(Color.parseColor("#8E939E"))
+            hint = "Search apps or math (25*4)"; setHintTextColor(Color.parseColor("#8E939E"))
             setTextColor(Color.WHITE); textSize = 15f; isSingleLine = true; background = null
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val query = s?.toString()?.trim().orEmpty()
-                updateCalculatorCard(query); renderDrawerContent(query)
+                val q = s?.toString()?.trim().orEmpty(); updateCalculatorCard(q); renderDrawerContent(q)
             }
             override fun afterTextChanged(s: Editable?) {}
         })
         searchBarContainer.addView(TextView(this).apply { text = "🔍"; textSize = 15f; setPadding(0, 0, dp(10), 0) })
         searchBarContainer.addView(searchBox)
-        searchBarContainer.addView(TextView(this).apply {
-            text = "⋮"; setTextColor(Color.parseColor("#B0B5C0")); textSize = 20f
-            setPadding(dp(14), dp(6), dp(14), dp(6)); setOnClickListener { showLauncherSettings() }
-        })
+        searchBarContainer.addView(TextView(this).apply { text = "⋮"; setTextColor(Color.parseColor("#B0B5C0")); textSize = 20f; setPadding(dp(14), dp(6), dp(14), dp(6)); setOnClickListener { showLauncherSettings() } })
 
         popupOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#B3000000"))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            visibility = View.GONE; isClickable = true
-            setOnClickListener { hideQuickPopup() }
+            visibility = View.GONE; isClickable = true; setOnClickListener { hideQuickPopup() }
         }
 
         layoutDrawerViews()
-        rootFrame.addView(homeContainer)
-        rootFrame.addView(edgeHandle)
-        rootFrame.addView(drawerOverlay)
-        rootFrame.addView(edgePanelOverlay)
-        rootFrame.addView(popupOverlay)
+        rootFrame.addView(homeContainer); rootFrame.addView(edgeHandle); rootFrame.addView(drawerOverlay)
+        rootFrame.addView(edgePanelOverlay); rootFrame.addView(popupOverlay)
         setContentView(rootFrame)
 
         updateStackedWidget(); updateOriginIsland()
@@ -397,6 +391,11 @@ class MainActivity : AppCompatActivity() {
         renderDock(); renderHomeApps(); renderDrawerContent(""); renderEdgePanel()
         playEntranceAnimation()
     }
+
+    private fun updateBackState() {
+        backCallback.isEnabled = popupOverlay.visibility == View.VISIBLE || isEdgePanelOpen || isDrawerOpen
+    }
+
     private fun layoutDrawerViews() {
         drawerOverlay.setBackgroundColor(getDrawerBgColor())
         drawerOverlay.removeAllViews()
@@ -412,15 +411,13 @@ class MainActivity : AppCompatActivity() {
             }
             bottomRow.addView(TextView(this).apply {
                 text = "⚙ Settings"; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
-                background = createShapeBg("#E61C1E24", 50f, "#26FFFFFF", false)
-                setPadding(dp(20), dp(12), dp(20), dp(12))
+                background = createShapeBg("#E61C1E24", 50f, "#26FFFFFF", false); setPadding(dp(20), dp(12), dp(20), dp(12))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
                 setOnClickListener { showLauncherSettings() }
             })
             bottomRow.addView(TextView(this).apply {
                 text = "Close ▼"; setTextColor(Color.parseColor("#B0B5C0")); textSize = 13f; gravity = Gravity.CENTER
-                background = createShapeBg("#E61C1E24", 50f, "#26FFFFFF", false)
-                setPadding(dp(20), dp(12), dp(20), dp(12))
+                background = createShapeBg("#E61C1E24", 50f, "#26FFFFFF", false); setPadding(dp(20), dp(12), dp(20), dp(12))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { closeDrawer() }
             })
@@ -429,29 +426,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEdgePanel() {
-        isEdgePanelOpen = true
+        isEdgePanelOpen = true; updateBackState()
         edgePanelOverlay.visibility = View.VISIBLE
         edgePanelCard.translationX = 180f; edgePanelCard.alpha = 0f
-        edgePanelCard.animate().translationX(0f).alpha(1f).setDuration(260).setInterpolator(fluidOut).start()
+        edgePanelCard.animate().translationX(0f).alpha(1f).setDuration(getAnimDuration(260)).setInterpolator(fluidOut).withLayer().start()
     }
 
     private fun closeEdgePanel() {
-        if (!isEdgePanelOpen) return
-        isEdgePanelOpen = false
-        edgePanelCard.animate().translationX(180f).alpha(0f).setDuration(200).setInterpolator(fluidIn)
+        if (!isEdgePanelOpen) return; isEdgePanelOpen = false; updateBackState()
+        edgePanelCard.animate().translationX(180f).alpha(0f).setDuration(getAnimDuration(200)).setInterpolator(fluidIn).withLayer()
             .withEndAction { edgePanelOverlay.visibility = View.GONE }.start()
     }
 
     private fun renderEdgePanel() {
         edgePanelCard.removeAllViews()
         edgePanelCard.addView(TextView(this).apply {
-            text = "EDGE"; setTextColor(Color.parseColor("#8E939E")); textSize = 10f; gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(10))
+            text = "EDGE"; setTextColor(Color.parseColor("#8E939E")); textSize = 10f; letterSpacing = 0.12f; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(10))
         })
         allApps.filter { !hiddenPackages.contains(it.packageName) }.take(5).forEach { app ->
             val iconBox = createStyledIcon(app, 48)
-            val lp = LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10) }
-            iconBox.layoutParams = lp
+            iconBox.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10) }
             iconBox.setOnClickListener { v -> closeEdgePanel(); animateAndLaunch(v, app.packageName) }
             edgePanelCard.addView(iconBox)
         }
@@ -470,33 +464,31 @@ class MainActivity : AppCompatActivity() {
             getDisplayLabel(it).lowercase(Locale.getDefault()).contains(query.lowercase(Locale.getDefault()))
         }
 
-        if (query.isNotEmpty() || drawerStyle == "grid") {
-            val grid = GridLayout(this).apply {
-                columnCount = gridColumns
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-            filtered.forEach { grid.addView(createAppIconView(it, isOnHome = false, sizeDp = iconSizeDp)) }
-            drawerContentContainer.addView(grid)
-            return
-        }
-
-        if (drawerStyle == "list") {
+        if (focusMode || drawerStyle == "list") {
             filtered.forEach { app ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     attachPressSquish(this)
                     setOnClickListener { v -> animateAndLaunch(v, app.packageName) }
                     setOnLongClickListener { showFloatingActionPopup(app, isOnHome = false); true }
                 }
-                val iconWrap = createStyledIcon(app, 40)
-                iconWrap.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) }
-                row.addView(iconWrap)
-                row.addView(TextView(this).apply { text = getDisplayLabel(app); setTextColor(Color.WHITE); textSize = labelSizeSp + 4f })
+                if (!focusMode) {
+                    val iconWrap = createStyledIcon(app, 40)
+                    iconWrap.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) }
+                    row.addView(iconWrap)
+                }
+                row.addView(TextView(this).apply { text = getDisplayLabel(app); setTextColor(Color.WHITE); textSize = if (focusMode) 18f else labelSizeSp + 4f; typeface = Typeface.create("sans-serif-light", Typeface.NORMAL) })
                 drawerContentContainer.addView(row)
             }
             return
+        }
+
+        if (query.isNotEmpty() || drawerStyle == "grid") {
+            val grid = GridLayout(this).apply { columnCount = gridColumns; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+            filtered.forEach { grid.addView(createAppIconView(it, isOnHome = false, sizeDp = iconSizeDp)) }
+            drawerContentContainer.addView(grid); return
         }
 
         val grouped = visible.groupBy { it.category }
@@ -504,87 +496,58 @@ class MainActivity : AppCompatActivity() {
         val categories = order.filter { !grouped[it].isNullOrEmpty() }
         var i = 0
         while (i < categories.size) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-            }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) } }
             row.addView(createCategoryFolderCard(categories[i], grouped[categories[i]].orEmpty()))
             if (i + 1 < categories.size) row.addView(createCategoryFolderCard(categories[i + 1], grouped[categories[i + 1]].orEmpty()))
             else row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = dp(5) } })
-            drawerContentContainer.addView(row)
-            i += 2
+            drawerContentContainer.addView(row); i += 2
         }
     }
 
-    private fun createCategoryFolderCard(title: String, apps: List<AppItem>): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = createShapeBg("#E614161A", 24f, "#1AFFFFFF", false)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(5); marginEnd = dp(5) }
-            setOnClickListener { showCategoryDialog(title, apps) }
-            addView(TextView(context).apply {
-                text = title; setTextColor(Color.parseColor("#8E939E")); textSize = 14f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); setPadding(dp(2), 0, 0, dp(12))
-            })
+    private fun createCategoryFolderCard(title: String, apps: List<AppItem>): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = createShapeBg("#E614161A", 24f, "#1AFFFFFF", false)
+        setPadding(dp(14), dp(14), dp(14), dp(14))
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(5); marginEnd = dp(5) }
+        attachPressSquish(this); setOnClickListener { showCategoryDialog(title, apps) }
+        addView(TextView(context).apply { text = title; setTextColor(Color.parseColor("#8E939E")); textSize = 13f; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); setPadding(dp(2), 0, 0, dp(12)) })
 
-            if (folderStyle == "stack" || folderStyle == "fan") {
-                val frame = FrameLayout(context).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96)) }
-                apps.take(3).reversed().forEachIndexed { idx, app ->
-                    val icon = createStyledIcon(app, 54)
-                    val lp = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER)
-                    if (folderStyle == "stack") {
-                        lp.marginEnd = dp((2 - idx) * 14)
-                        icon.translationX = (idx - 1) * 26f
-                        icon.scaleX = 0.85f + (idx * 0.08f); icon.scaleY = 0.85f + (idx * 0.08f)
-                    } else {
-                        icon.rotation = (idx - 1) * 18f
-                        icon.translationX = (idx - 1) * 32f
-                    }
-                    icon.layoutParams = lp
-                    frame.addView(icon)
+        if (folderStyle == "stack" || folderStyle == "fan") {
+            val frame = FrameLayout(context).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96)) }
+            apps.take(3).reversed().forEachIndexed { idx, app ->
+                val icon = createStyledIcon(app, 54)
+                val lp = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER)
+                if (folderStyle == "stack") {
+                    lp.marginEnd = dp((2 - idx) * 14); icon.translationX = (idx - 1) * 26f
+                    icon.scaleX = 0.85f + (idx * 0.08f); icon.scaleY = 0.85f + (idx * 0.08f)
+                } else {
+                    icon.rotation = (idx - 1) * 18f; icon.translationX = (idx - 1) * 32f
                 }
-                addView(frame)
-            } else {
-                val grid2x2 = GridLayout(context).apply {
-                    columnCount = 2; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                }
-                for (idx in 0 until 3) {
-                    val app = apps.getOrNull(idx)
-                    val slot = FrameLayout(context).apply {
-                        layoutParams = GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f); setMargins(dp(4), dp(4), dp(4), dp(4)) }
-                    }
-                    if (app != null) slot.addView(createStyledIcon(app, 52))
-                    grid2x2.addView(slot)
-                }
-                val miniSlot = GridLayout(context).apply {
-                    columnCount = 2; layoutParams = GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f); setMargins(dp(6), dp(6), dp(6), dp(6)) }
-                }
-                apps.drop(3).take(4).forEach { app ->
-                    val iv = ImageView(context).apply {
-                        setImageDrawable(getAppIcon(app)); background = createShapeBg("#33FFFFFF", 14f, "#00000000", false)
-                        setPadding(dp(2), dp(2), dp(2), dp(2))
-                        layoutParams = GridLayout.LayoutParams().apply { width = dp(24); height = dp(24); setMargins(dp(3), dp(3), dp(3), dp(3)) }
-                        setOnClickListener { v -> animateAndLaunch(v, app.packageName) }
-                    }
-                    applyIconThemeFilter(iv)
-                    miniSlot.addView(iv)
-                }
-                grid2x2.addView(miniSlot)
-                addView(grid2x2)
+                icon.layoutParams = lp; frame.addView(icon)
             }
+            addView(frame)
+        } else {
+            val grid2x2 = GridLayout(context).apply { columnCount = 2; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+            for (idx in 0 until 3) {
+                val app = apps.getOrNull(idx)
+                val slot = FrameLayout(context).apply { layoutParams = GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f); setMargins(dp(4), dp(4), dp(4), dp(4)) } }
+                if (app != null) slot.addView(createStyledIcon(app, 52))
+                grid2x2.addView(slot)
+            }
+            val miniSlot = GridLayout(context).apply { columnCount = 2; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) } }
+            apps.drop(3).take(4).forEach { app ->
+                val iv = ImageView(context).apply {
+                    setImageDrawable(getAppIcon(app)); background = createShapeBg("#33FFFFFF", 14f, "#00000000", false); setPadding(dp(2), dp(2), dp(2), dp(2))
+                    layoutParams = GridLayout.LayoutParams().apply { width = dp(24); height = dp(24); setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                    setOnClickListener { v -> animateAndLaunch(v, app.packageName) }
+                }
+                applyIconThemeFilter(iv); miniSlot.addView(iv)
+            }
+            grid2x2.addView(miniSlot); addView(grid2x2)
         }
     }
 
     private fun getAppIcon(app: AppItem): android.graphics.drawable.Drawable = customIcons[app.packageName] ?: app.icon
-
-    private fun getIconBgHex(): String = when (iconTheme) {
-        "light" -> "#E6F4F6FA"
-        "dark" -> "#E612141A"
-        "tinted" -> "#CC162436"
-        else -> "#33FFFFFF" // liquid glass
-    }
-
+    private fun getIconBgHex(): String = when (iconTheme) { "light" -> "#E6F4F6FA"; "dark" -> "#E612141A"; "tinted" -> "#CC162436"; else -> "#33FFFFFF" }
     private fun applyIconThemeFilter(iv: ImageView) {
         when (iconTheme) {
             "tinted" -> iv.setColorFilter(Color.parseColor("#88D4FF"), PorterDuff.Mode.MULTIPLY)
@@ -593,29 +556,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun createStyledIcon(app: AppItem, sizeDp: Int): LinearLayout {
-        return LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            background = createShapeBg(getIconBgHex(), getShapeRadius(sizeDp), "#26FFFFFF", iconShape == "teardrop")
-            layoutParams = FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            attachPressSquish(this)
-            setOnClickListener { v -> animateAndLaunch(v, app.packageName) }
-            setOnLongClickListener { showFloatingActionPopup(app, isOnHome = false); true }
-            val iv = ImageView(context).apply {
-                setImageDrawable(getAppIcon(app))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            }
-            applyIconThemeFilter(iv)
-            addView(iv)
-        }
+    private fun createStyledIcon(app: AppItem, sizeDp: Int): LinearLayout = LinearLayout(this).apply {
+        gravity = Gravity.CENTER; background = createShapeBg(getIconBgHex(), getShapeRadius(sizeDp), "#26FFFFFF", iconShape == "teardrop")
+        layoutParams = FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER); setPadding(dp(8), dp(8), dp(8), dp(8))
+        attachPressSquish(this); setOnClickListener { v -> animateAndLaunch(v, app.packageName) }; setOnLongClickListener { showFloatingActionPopup(app, isOnHome = false); true }
+        val iv = ImageView(context).apply { setImageDrawable(getAppIcon(app)); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
+        applyIconThemeFilter(iv); addView(iv)
     }
 
     private fun showFloatingActionPopup(app: AppItem, isOnHome: Boolean) {
-        popupOverlay.removeAllViews(); popupOverlay.visibility = View.VISIBLE
+        popupOverlay.removeAllViews(); popupOverlay.visibility = View.VISIBLE; updateBackState()
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = createShapeBg("#F21C1E24", 24f, "#26FFFFFF", false)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            orientation = LinearLayout.VERTICAL; background = createShapeBg("#F21C1E24", 24f, "#26FFFFFF", false); setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply { marginStart = dp(18); marginEnd = dp(18) }
             isClickable = true
         }
@@ -624,31 +576,9 @@ class MainActivity : AppCompatActivity() {
         header.addView(TextView(this).apply { text = getDisplayLabel(app); setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) })
         card.addView(header)
 
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; background = createShapeBg("#CC272A32", 18f, "#1AFFFFFF", false); setPadding(dp(4), dp(10), dp(4), dp(10))
-        }
-        val isPinned = pinnedPackages.contains(app.packageName)
-        actionRow.addView(createPopupActionIcon(if (isPinned) "−" else "＋", if (isPinned) "Remove" else "Home") {
-            hideQuickPopup(); if (isPinned) pinnedPackages.remove(app.packageName) else pinnedPackages.add(app.packageName); savePinnedApps(); renderHomeApps()
-        })
-        actionRow.addView(createPopupActionIcon("ⓘ", "Info") { hideQuickPopup(); openAppInfo(app.packageName) })
-        actionRow.addView(createPopupActionIcon("✎", "Rename") { hideQuickPopup(); showRenameDialog(app) })
-        actionRow.addView(createPopupActionIcon("🖼", "Icon") { hideQuickPopup(); pickCustomIconFromGallery(app.packageName) })
-        actionRow.addView(createPopupActionIcon("⊘", "Hide") {
-            hideQuickPopup(); hiddenPackages.add(app.packageName); saveHiddenApps()
-            renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderEdgePanel()
-            Toast.makeText(this, "${getDisplayLabel(app)} hidden", Toast.LENGTH_SHORT).show()
-        })
-        card.addView(actionRow)
-        popupOverlay.addView(card)
-        card.scaleX = 0.85f; card.scaleY = 0.85f; card.alpha = 0f
-        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).setInterpolator(springSettle).start()
-    }
-
-    private fun pickCustomIconFromGallery(pkgName: String) {
+        val action    private fun pickCustomIconFromGallery(pkgName: String) {
         pendingIconPkg = pkgName
-        val intent = Intent(Intent.ACTION_PICK).apply { type = "image/*" }
-        startActivityForResult(intent, REQ_PICK_ICON)
+        startActivityForResult(Intent(Intent.ACTION_PICK).apply { type = "image/*" }, REQ_PICK_ICON)
     }
 
     @Deprecated("Deprecated in Java")
@@ -657,33 +587,28 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == REQ_PICK_ICON && resultCode == RESULT_OK && data?.data != null && pendingIconPkg != null) {
             try {
                 val pkg = pendingIconPkg!!
-                val inputStream = contentResolver.openInputStream(data.data!!)
-                val bmp = BitmapFactory.decodeStream(inputStream)
-                inputStream?.close()
-                if (bmp != null) {
-                    val scaled = Bitmap.createScaledBitmap(bmp, 144, 144, true)
-                    val file = File(filesDir, "icon_$pkg.png")
-                    FileOutputStream(file).use { scaled.compress(Bitmap.CompressFormat.PNG, 95, it) }
-                    customIcons[pkg] = BitmapDrawable(resources, scaled)
-                    renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderDock(); renderEdgePanel()
-                    Toast.makeText(this, "Custom icon saved!", Toast.LENGTH_SHORT).show()
+                contentResolver.openInputStream(data.data!!)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { bmp ->
+                        val scaled = Bitmap.createScaledBitmap(bmp, 144, 144, true)
+                        FileOutputStream(File(filesDir, "icon_$pkg.png")).use { scaled.compress(Bitmap.CompressFormat.PNG, 95, it) }
+                        customIcons[pkg] = BitmapDrawable(resources, scaled)
+                        renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderDock(); renderEdgePanel()
+                        Toast.makeText(this, "Custom icon saved!", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            } catch (_: Exception) {
-                Toast.makeText(this, "Could not set custom icon", Toast.LENGTH_SHORT).show()
-            }
+            } catch (_: Exception) { Toast.makeText(this, "Could not set custom icon", Toast.LENGTH_SHORT).show() }
             pendingIconPkg = null
         }
     }
 
     private fun createPopupActionIcon(symbol: String, label: String, onClick: () -> Unit): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         setOnClickListener { onClick() }
         addView(TextView(context).apply { text = symbol; setTextColor(Color.WHITE); textSize = 17f })
         addView(TextView(context).apply { text = label; setTextColor(Color.parseColor("#B0B5C0")); textSize = 10f })
     }
 
-    private fun hideQuickPopup() { popupOverlay.visibility = View.GONE }
+    private fun hideQuickPopup() { popupOverlay.visibility = View.GONE; updateBackState() }
 
     private fun showCategoryDialog(title: String, apps: List<AppItem>) {
         AlertDialog.Builder(this).setTitle(title)
@@ -691,9 +616,11 @@ class MainActivity : AppCompatActivity() {
                 packageManager.getLaunchIntentForPackage(apps[idx].packageName)?.let { startActivity(it) }
             }.setNegativeButton("Close", null).show()
     }
+
     private fun animateAndLaunch(view: View, pkgName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(pkgName) ?: return
         isLaunchingApp = true
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val activeLayer = if (isDrawerOpen) drawerOverlay else homeContainer
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) activeLayer.setRenderEffect(RenderEffect.createBlurEffect(18f, 18f, Shader.TileMode.CLAMP))
         activeLayer.animate().scaleX(0.91f).scaleY(0.91f).alpha(0.35f).setDuration(getAnimDuration(240)).setInterpolator(fluidOut).withLayer().start()
@@ -713,7 +640,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDrawer() {
-        if (isDrawerOpen) return; isDrawerOpen = true
+        if (isDrawerOpen) return; isDrawerOpen = true; updateBackState()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) homeContainer.setRenderEffect(RenderEffect.createBlurEffect(22f, 22f, Shader.TileMode.CLAMP))
         homeContainer.animate().scaleX(0.90f).scaleY(0.90f).alpha(0.30f).setDuration(getAnimDuration(300)).setInterpolator(fluidOut).withLayer().start()
         drawerOverlay.visibility = View.VISIBLE; drawerOverlay.translationY = 300f; drawerOverlay.alpha = 0f
@@ -721,7 +648,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeDrawer() {
-        if (!isDrawerOpen) return; isDrawerOpen = false
+        if (!isDrawerOpen) return; isDrawerOpen = false; updateBackState()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(searchBox.windowToken, 0)
         searchBox.setText(""); calcResultCard.visibility = View.GONE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) homeContainer.setRenderEffect(null)
@@ -826,10 +753,10 @@ class MainActivity : AppCompatActivity() {
     private fun updateStackedWidget() {
         if (isClockStackShowingStats) {
             val (ram, storage) = getSystemStatsPair()
-            clockTitleText.textSize = 24f; clockTitleText.text = "$ram Free"; clockSubText.text = "Storage Free: $storage  •  Tap for Clock"
+            clockTitleText.textSize = 24f; clockTitleText.text = "$ram Free"; clockSubText.text = "STORAGE FREE: $storage"
         } else {
             val now = Date(); clockTitleText.textSize = 36f; clockTitleText.text = SimpleDateFormat("hh:mm", Locale.getDefault()).format(now)
-            clockSubText.text = SimpleDateFormat("EEEE, dd MMM", Locale.getDefault()).format(now) + "  •  Tap for RAM"
+            clockSubText.text = SimpleDateFormat("EEEE, dd MMM", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
         }
     }
 
@@ -866,6 +793,7 @@ class MainActivity : AppCompatActivity() {
         gridColumns = p.getInt(KEY_COLUMNS, 4); showLabels = p.getBoolean(KEY_SHOW_LABELS, true)
         animMode = p.getString(KEY_ANIM_MODE, "bouncy") ?: "bouncy"
         glassTheme = p.getString(KEY_GLASS_THEME, "obsidian") ?: "obsidian"
+        focusMode = p.getBoolean(KEY_FOCUS_MODE, false)
         showSearchBar = p.getBoolean(KEY_SHOW_SEARCH, true); searchBarPosition = p.getString(KEY_SEARCH_POS, "bottom") ?: "bottom"
         drawerStyle = p.getString(KEY_DRAWER_STYLE, "cards") ?: "cards"
         folderStyle = p.getString(KEY_FOLDER_STYLE, "grid") ?: "grid"
@@ -878,7 +806,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_ICON_SHAPE, iconShape).putString(KEY_ICON_THEME, iconTheme)
             .putInt(KEY_ICON_SIZE, iconSizeDp).putFloat(KEY_LABEL_SIZE, labelSizeSp)
             .putInt(KEY_COLUMNS, gridColumns).putBoolean(KEY_SHOW_LABELS, showLabels).putString(KEY_ANIM_MODE, animMode)
-            .putString(KEY_GLASS_THEME, glassTheme).putBoolean(KEY_SHOW_SEARCH, showSearchBar).putString(KEY_SEARCH_POS, searchBarPosition)
+            .putString(KEY_GLASS_THEME, glassTheme).putBoolean(KEY_FOCUS_MODE, focusMode)
+            .putBoolean(KEY_SHOW_SEARCH, showSearchBar).putString(KEY_SEARCH_POS, searchBarPosition)
             .putString(KEY_DRAWER_STYLE, drawerStyle).putString(KEY_FOLDER_STYLE, folderStyle)
             .putString(KEY_DRAWER_BG, drawerBgMode).putInt(KEY_DOCK_COUNT, dockIconCount).putString(KEY_DOCK_STYLE, dockStyle).apply()
     }
@@ -901,11 +830,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLauncherSettings() {
         val opts = arrayOf(
-            "Icon Theme: $iconTheme (Light/Dark/Tinted/Liquid)",
+            "Icon Theme: $iconTheme (Liquid/Dark/Light/Tinted)",
             "Icon Shape: $iconShape",
             "Icon Size: ${iconSizeDp}dp",
+            "Focus Mode (Nothing Minimal): ${if (focusMode) "ON" else "OFF"}",
             "Folder Preview Style: $folderStyle (Grid/Stack/Fan)",
-            "Grid Columns: $gridColumns (3 / 4 / 5)",
+            "Grid Columns: $gridColumns (3 / 4 / 5 / 7)",
             "Dock Icons: $dockIconCount",
             "Dock Style: $dockStyle",
             "Drawer Style: $drawerStyle",
@@ -914,27 +844,28 @@ class MainActivity : AppCompatActivity() {
             "Animation Style: $animMode",
             "Hidden Apps Vault (${hiddenPackages.size})"
         )
-        AlertDialog.Builder(this).setTitle("Origin Launcher v9.0 Settings").setItems(opts) { _, w ->
+        AlertDialog.Builder(this).setTitle("Origin Launcher v10.0 Settings").setItems(opts) { _, w ->
             when (w) {
                 0 -> { val t = arrayOf("Liquid", "Dark", "Light", "Tinted"); AlertDialog.Builder(this).setItems(t) { _, i -> iconTheme = t[i].lowercase(); applySettings() }.show() }
                 1 -> { val s = arrayOf("Squircle", "Circle", "Square", "Teardrop"); AlertDialog.Builder(this).setItems(s) { _, i -> iconShape = s[i].lowercase(); applySettings() }.show() }
                 2 -> { val sz = arrayOf("46dp", "56dp", "66dp"); val v = intArrayOf(46, 56, 66); AlertDialog.Builder(this).setItems(sz) { _, i -> iconSizeDp = v[i]; applySettings() }.show() }
-                3 -> { val f = arrayOf("Grid", "Stack", "Fan"); AlertDialog.Builder(this).setItems(f) { _, i -> folderStyle = f[i].lowercase(); applySettings() }.show() }
-                4 -> { val c = arrayOf("3x4", "4x4", "5x4"); val v = intArrayOf(3, 4, 5); AlertDialog.Builder(this).setItems(c) { _, i -> gridColumns = v[i]; applySettings() }.show() }
-                5 -> { val dc = arrayOf("4 Apps", "5 Apps", "6 Apps"); val v = intArrayOf(4, 5, 6); AlertDialog.Builder(this).setItems(dc) { _, i -> dockIconCount = v[i]; applySettings() }.show() }
-                6 -> { val ds = arrayOf("Glass", "Light", "Clear"); AlertDialog.Builder(this).setItems(ds) { _, i -> dockStyle = ds[i].lowercase(); applySettings() }.show() }
-                7 -> { val dr = arrayOf("Cards", "Grid", "List"); AlertDialog.Builder(this).setItems(dr) { _, i -> drawerStyle = dr[i].lowercase(); applySettings() }.show() }
-                8 -> { showSearchBar = !showSearchBar; if (!showSearchBar) searchBox.setText(""); applySettings() }
-                9 -> { searchBarPosition = if (searchBarPosition == "bottom") "top" else "bottom"; applySettings() }
-                10 -> { val a = arrayOf("Normal", "Bouncy", "Ultra"); AlertDialog.Builder(this).setItems(a) { _, i -> animMode = a[i].lowercase(); saveSettings() }.show() }
-                11 -> showHiddenAppsVault()
+                3 -> { focusMode = !focusMode; applySettings() }
+                4 -> { val f = arrayOf("Grid", "Stack", "Fan"); AlertDialog.Builder(this).setItems(f) { _, i -> folderStyle = f[i].lowercase(); applySettings() }.show() }
+                5 -> { val c = arrayOf("3x4", "4x4", "5x4", "7x7"); val v = intArrayOf(3, 4, 5, 7); AlertDialog.Builder(this).setItems(c) { _, i -> gridColumns = v[i]; applySettings() }.show() }
+                6 -> { val dc = arrayOf("4 Apps", "5 Apps", "6 Apps", "8 Apps"); val v = intArrayOf(4, 5, 6, 8); AlertDialog.Builder(this).setItems(dc) { _, i -> dockIconCount = v[i]; applySettings() }.show() }
+                7 -> { val ds = arrayOf("Glass", "Light", "Clear"); AlertDialog.Builder(this).setItems(ds) { _, i -> dockStyle = ds[i].lowercase(); applySettings() }.show() }
+                8 -> { val dr = arrayOf("Cards", "Grid", "List"); AlertDialog.Builder(this).setItems(dr) { _, i -> drawerStyle = dr[i].lowercase(); applySettings() }.show() }
+                9 -> { showSearchBar = !showSearchBar; if (!showSearchBar) searchBox.setText(""); applySettings() }
+                10 -> { searchBarPosition = if (searchBarPosition == "bottom") "top" else "bottom"; applySettings() }
+                11 -> { val a = arrayOf("Normal", "Bouncy", "Ultra"); AlertDialog.Builder(this).setItems(a) { _, i -> animMode = a[i].lowercase(); saveSettings() }.show() }
+                12 -> showHiddenAppsVault()
             }
         }.setNegativeButton("Done", null).show()
     }
 
-    private fun applySettings() {
+    private private fun applySettings() {
         saveSettings(); homeContainer.setBackgroundColor(getScrimColor())
-        homeGrid.columnCount = gridColumns
+        homeGrid.columnCount = if (focusMode) 1 else gridColumns
         layoutDrawerViews(); renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderDock(); renderEdgePanel()
     }
 
@@ -978,16 +909,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        when {
-            popupOverlay.visibility == View.VISIBLE -> hideQuickPopup()
-            isEdgePanelOpen -> closeEdgePanel()
-            isDrawerOpen -> closeDrawer()
-            else -> moveTaskToBack(false)
-        }
-    }
-
     private fun loadInstalledApps() {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
@@ -1014,9 +935,7 @@ class MainActivity : AppCompatActivity() {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(2), dp(6), dp(2), dp(6))
         layoutParams = GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) }
         attachPressSquish(this); setOnClickListener { v -> animateAndLaunch(v, app.packageName) }; setOnLongClickListener { showFloatingActionPopup(app, isOnHome); true }
-        val iconFrame = createStyledIcon(app, sizeDp)
-        iconFrame.layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
-        addView(iconFrame)
+        val iconFrame = createStyledIcon(app, sizeDp); iconFrame.layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)); addView(iconFrame)
         if (showLabels) addView(TextView(context).apply {
             text = getDisplayLabel(app); setTextColor(Color.parseColor("#F2F4F8")); textSize = labelSizeSp
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER; setPadding(dp(2), dp(4), dp(2), 0)
@@ -1046,4 +965,4 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() { super.onResume(); restoreFromAppReturn(); updateStackedWidget(); updateOriginIsland(); soundBtn.text = getSoundModeLabel(); registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)); registerReceiver(timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK)) }
     override fun onPause() { super.onPause(); try { unregisterReceiver(batteryReceiver); unregisterReceiver(timeReceiver) } catch (_: Exception) {} }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-}
+    }
