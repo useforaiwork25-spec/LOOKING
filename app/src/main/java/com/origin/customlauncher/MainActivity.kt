@@ -103,7 +103,6 @@ class MainActivity : AppCompatActivity() {
     private var lastBatteryPct = -1
     private var lastIsCharging = false
 
-    // Preferences Keys
     private val PREFS_NAME = "origin_launcher_prefs"
     private val KEY_PINNED = "pinned_apps_csv"
     private val KEY_HIDDEN = "hidden_apps_csv"
@@ -180,7 +179,6 @@ class MainActivity : AppCompatActivity() {
             updateStackedWidget(); updateOriginIsland()
         }
     }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadSettings()
@@ -277,6 +275,7 @@ class MainActivity : AppCompatActivity() {
         batteryCard.addView(batteryPercentText); batteryCard.addView(batteryStatusText)
         widgetRow.addView(clockCard); widgetRow.addView(batteryCard)
         homeContainer.addView(widgetRow)
+
         quickToggleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
@@ -391,7 +390,6 @@ class MainActivity : AppCompatActivity() {
         renderDock(); renderHomeApps(); renderDrawerContent(""); renderEdgePanel()
         playEntranceAnimation()
     }
-
     private fun updateBackState() {
         backCallback.isEnabled = popupOverlay.visibility == View.VISIBLE || isEdgePanelOpen || isDrawerOpen
     }
@@ -576,7 +574,25 @@ class MainActivity : AppCompatActivity() {
         header.addView(TextView(this).apply { text = getDisplayLabel(app); setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) })
         card.addView(header)
 
-        val action    private fun pickCustomIconFromGallery(pkgName: String) {
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = createShapeBg("#CC272A32", 18f, "#1AFFFFFF", false); setPadding(dp(4), dp(10), dp(4), dp(10)) }
+        val isPinned = pinnedPackages.contains(app.packageName)
+        actionRow.addView(createPopupActionIcon(if (isPinned) "−" else "＋", if (isPinned) "Remove" else "Home") {
+            hideQuickPopup(); if (isPinned) pinnedPackages.remove(app.packageName) else pinnedPackages.add(app.packageName); savePinnedApps(); renderHomeApps()
+        })
+        actionRow.addView(createPopupActionIcon("ⓘ", "Info") { hideQuickPopup(); openAppInfo(app.packageName) })
+        actionRow.addView(createPopupActionIcon("✎", "Rename") { hideQuickPopup(); showRenameDialog(app) })
+        actionRow.addView(createPopupActionIcon("🖼", "Icon") { hideQuickPopup(); pickCustomIconFromGallery(app.packageName) })
+        actionRow.addView(createPopupActionIcon("⊘", "Hide") {
+            hideQuickPopup(); hiddenPackages.add(app.packageName); saveHiddenApps()
+            renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderEdgePanel()
+            Toast.makeText(this, "${getDisplayLabel(app)} hidden", Toast.LENGTH_SHORT).show()
+        })
+        card.addView(actionRow); popupOverlay.addView(card)
+        card.scaleX = 0.85f; card.scaleY = 0.85f; card.alpha = 0f
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(getAnimDuration(220)).setInterpolator(springSettle).withLayer().start()
+    }
+
+    private fun pickCustomIconFromGallery(pkgName: String) {
         pendingIconPkg = pkgName
         startActivityForResult(Intent(Intent.ACTION_PICK).apply { type = "image/*" }, REQ_PICK_ICON)
     }
@@ -616,7 +632,6 @@ class MainActivity : AppCompatActivity() {
                 packageManager.getLaunchIntentForPackage(apps[idx].packageName)?.let { startActivity(it) }
             }.setNegativeButton("Close", null).show()
     }
-
     private fun animateAndLaunch(view: View, pkgName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(pkgName) ?: return
         isLaunchingApp = true
@@ -863,7 +878,7 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Done", null).show()
     }
 
-    private private fun applySettings() {
+    private fun applySettings() {
         saveSettings(); homeContainer.setBackgroundColor(getScrimColor())
         homeGrid.columnCount = if (focusMode) 1 else gridColumns
         layoutDrawerViews(); renderHomeApps(); renderDrawerContent(searchBox.text.toString().trim()); renderDock(); renderEdgePanel()
@@ -965,4 +980,4 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() { super.onResume(); restoreFromAppReturn(); updateStackedWidget(); updateOriginIsland(); soundBtn.text = getSoundModeLabel(); registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)); registerReceiver(timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK)) }
     override fun onPause() { super.onPause(); try { unregisterReceiver(batteryReceiver); unregisterReceiver(timeReceiver) } catch (_: Exception) {} }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-    }
+}
